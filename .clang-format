@@ -1,0 +1,19 @@
+BasedOnStyle: LLVM
+
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+
+ColumnLimit: 88
+PointerAlignment: Right
+
+BreakBeforeBraces: Attach
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+
+AlignConsecutiveAssignments: Consecutive
+AlignEscapedNewlines: Right
+SortIncludes: Never
+
+StatementMacros:
+  - define_result
