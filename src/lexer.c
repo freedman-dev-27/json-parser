@@ -3,6 +3,7 @@
 #include "json_types.h"
 #include "json/result.h"
 #include "token.h"
+#include "unit_result.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -78,6 +79,37 @@ static json_token lexer_scan_symbol(json_lexer *lexer, json_token_type type) {
     return lexer_make_token(lexer, type, start);
 }
 
+static TokenResult lexer_invalid_character(const json_lexer *lexer,
+                                           uint32_t character) {
+    json_error error = {
+        .type              = JSON_ERROR_INVALID_CHARACTER,
+        .invalid_character = {.position = lexer->position, .character = character},
+    };
+    return (TokenResult)Err(error);
+}
+
+static TokenResult lexer_unexpected_eof(const json_lexer *lexer, uint32_t expected) {
+    json_error error = {
+        .type = JSON_ERROR_UNEXPECTED_EOF,
+        .unexpected_eof =
+            {
+                .position      = lexer->position,
+                .expected_type = JSON_EXPECTED_CHARACTER,
+                .expected      = {.character = expected},
+            },
+    };
+    return (TokenResult)Err(error);
+}
+
+static TokenResult lexer_invalid_number(const json_lexer *lexer) {
+    json_error error = {
+        .type           = JSON_ERROR_INVALID_NUMBER,
+        .invalid_number = {.position = lexer->position},
+    };
+
+    return (TokenResult)Err(error);
+}
+
 static TokenResult lexer_scan_literal(json_lexer *lexer, const char *literal,
                                       json_token_type type) {
     json_position start = lexer->position;
@@ -86,16 +118,7 @@ static TokenResult lexer_scan_literal(json_lexer *lexer, const char *literal,
         int peeked = lexer_peek(lexer);
 
         if (peeked == EOF) {
-            json_error error = {
-                .type = JSON_ERROR_UNEXPECTED_EOF,
-                .unexpected_eof =
-                    {
-                        .position      = lexer->position,
-                        .expected_type = JSON_EXPECTED_CHARACTER,
-                        .expected      = {.character = (uint32_t)literal[i]},
-                    },
-            };
-            return (TokenResult)Err(error);
+            return lexer_unexpected_eof(lexer, (uint32_t)literal[i]);
         }
 
         if (peeked != literal[i]) {
@@ -117,8 +140,21 @@ static TokenResult lexer_scan_literal(json_lexer *lexer, const char *literal,
     return (TokenResult)Ok(lexer_make_token(lexer, type, start));
 }
 
+static UnitResult lexer_invalid_escape(const json_lexer *lexer) {
+    json_error error = (json_error){
+        .type           = JSON_ERROR_INVALID_ESCAPE,
+        .invalid_escape = {.position = lexer->position},
+    };
+    return (UnitResult)Err(error);
+}
+
 static bool is_digit(int byte) {
     return byte >= '0' && byte <= '9';
+}
+
+static bool is_hex_digit(int byte) {
+    return is_digit(byte) || (byte >= 'a' && byte <= 'f') ||
+           (byte >= 'A' && byte <= 'F');
 }
 
 static bool lexer_consume_digits(json_lexer *lexer) {
@@ -129,15 +165,6 @@ static bool lexer_consume_digits(json_lexer *lexer) {
     }
 
     return lexer->position.offset > start;
-}
-
-static TokenResult lexer_invalid_number(const json_lexer *lexer) {
-    json_error error = {
-        .type           = JSON_ERROR_INVALID_NUMBER,
-        .invalid_number = {.position = lexer->position},
-    };
-
-    return (TokenResult)Err(error);
 }
 
 static TokenResult lexer_scan_number(json_lexer *lexer) {
@@ -178,6 +205,158 @@ static TokenResult lexer_scan_number(json_lexer *lexer) {
     return (TokenResult)Ok(lexer_make_token(lexer, TOKEN_NUMBER, start));
 }
 
+static UnitResult lexer_scan_unicode_escape(json_lexer *lexer) {
+    lexer_advance(lexer);
+    for (int i = 0; i < 4; i++) {
+        if (is_hex_digit(lexer_peek(lexer))) {
+            lexer_advance(lexer);
+        } else {
+            return lexer_invalid_escape(lexer);
+        }
+    }
+
+    return (UnitResult)Ok(JSON_UNIT);
+}
+
+static UnitResult lexer_scan_escape(json_lexer *lexer) {
+    lexer_advance(lexer);
+
+    int peeked = lexer_peek(lexer);
+
+    switch (peeked) {
+    case '"':
+    case '\\':
+    case '/':
+    case 'b':
+    case 'f':
+    case 'n':
+    case 'r':
+    case 't':
+        lexer_advance(lexer);
+        return (UnitResult)Ok(JSON_UNIT);
+    case 'u':
+        return lexer_scan_unicode_escape(lexer);
+    default:
+        return lexer_invalid_escape(lexer);
+    }
+}
+
+static bool is_ascii(int byte) {
+    return byte >= 0 && byte <= 0x7F;
+}
+
+static size_t utf8_sequence_length(unsigned char byte) {
+    if (byte < 0xC2 || byte > 0xF4) {
+        return 0;
+    }
+
+    if ((byte & 0xE0) == 0xC0) {
+        return 2;
+    }
+
+    if ((byte & 0xF0) == 0xE0) {
+        return 3;
+    }
+
+    return 4;
+}
+
+static bool is_valid_utf8_second_byte(unsigned char leading, unsigned char second) {
+    switch (leading) {
+    case 0xE0:
+        return second >= 0xA0;
+    case 0xED:
+        return second <= 0x9F;
+    case 0xF0:
+        return second >= 0x90;
+    case 0xF4:
+        return second <= 0x8F;
+    default:
+        return true;
+    }
+}
+
+static UnitResult lexer_invalid_utf8(const json_lexer *lexer) {
+    json_error error = (json_error){.type         = JSON_ERROR_INVALID_UTF8,
+                                    .invalid_utf8 = {
+                                        .position = lexer->position,
+                                    }};
+    return (UnitResult)Err(error);
+}
+
+static UnitResult lexer_scan_utf8(json_lexer *lexer) {
+    unsigned char leading = (unsigned char)lexer_peek(lexer);
+
+    size_t length = utf8_sequence_length(leading);
+
+    if (length == 0) {
+        return lexer_invalid_utf8(lexer);
+    }
+
+    lexer_advance(lexer);
+
+    for (size_t i = 1; i < length; i++) {
+        int peeked = lexer_peek(lexer);
+
+        if (peeked == EOF || !is_utf8_continuation_byte((unsigned char)peeked)) {
+            return lexer_invalid_utf8(lexer);
+        }
+
+        if (i == 1 && !is_valid_utf8_second_byte(leading, (unsigned char)peeked)) {
+            return lexer_invalid_utf8(lexer);
+        }
+
+        lexer_advance(lexer);
+    }
+
+    return (UnitResult)Ok(JSON_UNIT);
+}
+
+static TokenResult lexer_scan_string(json_lexer *lexer) {
+    json_position start = lexer->position;
+
+    lexer_advance(lexer);
+
+    while (true) {
+        int peeked = lexer_peek(lexer);
+
+        if (peeked == EOF) {
+            return lexer_unexpected_eof(lexer, '"');
+        }
+
+        if (peeked == '"') {
+            lexer_advance(lexer);
+            break;
+        }
+
+        if (peeked >= 0x00 && peeked <= 0x1F) {
+            return lexer_invalid_character(lexer, (uint32_t)peeked);
+        }
+
+        if (peeked == '\\') {
+            UnitResult scan_escape_result = lexer_scan_escape(lexer);
+            if (is_err(scan_escape_result)) {
+                return (TokenResult)Err(scan_escape_result.error);
+            }
+            continue;
+        }
+
+        if (!is_ascii(peeked)) {
+            UnitResult result = lexer_scan_utf8(lexer);
+
+            if (is_err(result)) {
+                return (TokenResult)Err(result.error);
+            }
+
+            continue;
+        }
+
+        lexer_advance(lexer);
+    }
+
+    return (TokenResult)Ok(lexer_make_token(lexer, TOKEN_STRING, start));
+}
+
 TokenResult lexer_next_token(json_lexer *lexer) {
     lexer_skip_whitespace(lexer);
 
@@ -200,6 +379,8 @@ TokenResult lexer_next_token(json_lexer *lexer) {
         return (TokenResult)Ok(lexer_scan_symbol(lexer, TOKEN_COLON));
     case ',':
         return (TokenResult)Ok(lexer_scan_symbol(lexer, TOKEN_COMMA));
+    case '"':
+        return lexer_scan_string(lexer);
     case 't':
         return lexer_scan_literal(lexer, "true", TOKEN_TRUE);
     case 'f':
@@ -208,17 +389,8 @@ TokenResult lexer_next_token(json_lexer *lexer) {
         return lexer_scan_literal(lexer, "null", TOKEN_NULL);
     case EOF:
         return (TokenResult)Ok(lexer_make_token(lexer, TOKEN_EOF, lexer->position));
-    default: {
-        json_error error = {
-            .type = JSON_ERROR_INVALID_CHARACTER,
-            .invalid_character =
-                {
-                    .position  = lexer->position,
-                    .character = (uint32_t)current,
-                },
-        };
-        return (TokenResult)Err(error);
-    }
+    default:
+        return lexer_invalid_character(lexer, (uint32_t)current);
     }
 }
 

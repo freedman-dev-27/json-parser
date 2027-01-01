@@ -12,6 +12,8 @@ typedef enum {
     JSON_ERROR_UNEXPECTED_EOF,
     JSON_ERROR_OUT_OF_MEMORY,
     JSON_ERROR_INVALID_NUMBER,
+    JSON_ERROR_INVALID_ESCAPE,
+    JSON_ERROR_INVALID_UTF8,
 } json_error_type;
 
 typedef enum {
@@ -43,6 +45,14 @@ typedef struct {
         struct {
             json_position position;
         } invalid_number;
+
+        struct {
+            json_position position;
+        } invalid_escape;
+
+        struct {
+            json_position position;
+        } invalid_utf8;
 
         struct {
             json_position position;

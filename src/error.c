@@ -14,6 +14,10 @@ const char *json_error_message(json_error_type type) {
         return "Out of memory";
     case JSON_ERROR_INVALID_NUMBER:
         return "Invalid number";
+    case JSON_ERROR_INVALID_ESCAPE:
+        return "Invalid escape sequence";
+    case JSON_ERROR_INVALID_UTF8:
+        return "Invalid UTF-8 sequence";
     }
 
     return "Unknown JSON error";

@@ -5,7 +5,6 @@
 #include "json_types.h"
 #include "json/result.h"
 #include "token.h"
-#include <stddef.h>
 
 typedef struct {
     const char *input;

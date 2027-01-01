@@ -17,6 +17,7 @@ compile_commands.json
 # IDE
 .vscode/
 .idea/
+cmake-build-*/
 
 # macOS
 .DS_Store
